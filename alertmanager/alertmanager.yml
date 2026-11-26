@@ -1,0 +1,21 @@
+route:
+  receiver: mailpit
+  group_by: [alertname, category]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: mailpit
+    email_configs:
+      - to: soc@lab.local
+        from: alertmanager@lab.local
+        smarthost: mailpit:1025
+        require_tls: false
+        send_resolved: true
+
+# Réduction du bruit : une alerte critique masque l'avertissement de même catégorie
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [category]

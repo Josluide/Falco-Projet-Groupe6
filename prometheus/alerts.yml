@@ -1,0 +1,56 @@
+# Catalogue d'alertes - 2 infrastructure + 3 sécurité
+groups:
+  - name: infrastructure
+    rules:
+      - alert: ContainerDown
+        # container_last_seen n'avance plus quand le conteneur s'arrête
+        expr: time() - container_last_seen{name=~"web|app|db"} > 30
+        for: 30s
+        labels: { severity: critical, category: infra }
+        annotations:
+          summary: "Conteneur {{ $labels.name }} arrêté"
+          description: "Aucune activité de {{ $labels.name }} depuis plus de 30 s."
+
+      - alert: ContainerHighCPU
+        expr: sum by (name) (rate(container_cpu_usage_seconds_total{name=~"web|app|db"}[1m])) * 100 > 80
+        for: 2m
+        labels: { severity: warning, category: infra }
+        annotations:
+          summary: "CPU élevé sur {{ $labels.name }}"
+          description: "CPU {{ $value | printf \"%.0f\" }} % depuis plus de 2 min."
+
+  - name: security
+    rules:
+      - alert: FalcoSensitiveFileRead
+        # (increase > 0) OR (série apparue il y a moins de 2 min) : gère le 1er événement d'un compteur
+        expr: |
+          (sum by (rule) (increase(falcosidekick_falco_events_total{rule="Lab Sensitive File Read In Container"}[2m])) > 0)
+          or
+          (sum by (rule) (falcosidekick_falco_events_total{rule="Lab Sensitive File Read In Container"}
+            unless falcosidekick_falco_events_total{rule="Lab Sensitive File Read In Container"} offset 2m))
+        for: 0m
+        labels: { severity: critical, category: security }
+        annotations:
+          summary: "Lecture de fichier sensible détectée par Falco"
+          description: "Règle « {{ $labels.rule }} » déclenchée. Voir Falcosidekick-UI pour conteneur/UID/commande."
+
+      - alert: FalcoShellInContainer
+        expr: |
+          (sum by (rule) (increase(falcosidekick_falco_events_total{rule="Lab Shell Spawned In Container"}[2m])) > 0)
+          or
+          (sum by (rule) (falcosidekick_falco_events_total{rule="Lab Shell Spawned In Container"}
+            unless falcosidekick_falco_events_total{rule="Lab Shell Spawned In Container"} offset 2m))
+        for: 0m
+        labels: { severity: warning, category: security }
+        annotations:
+          summary: "Shell lancé dans un conteneur"
+          description: "Règle « {{ $labels.rule }} » déclenchée (docker exec / reverse shell ?)."
+
+      - alert: FalcoEventBurst
+        # Anti-bruit : plus de 8 événements en 1 min soutenu 30 s => activité d'attaque probable
+        expr: sum(increase(falcosidekick_falco_events_total[1m])) > 8
+        for: 30s
+        labels: { severity: critical, category: security }
+        annotations:
+          summary: "Rafale d'événements Falco"
+          description: "{{ $value | printf \"%.0f\" }} événements Falco en 1 min."

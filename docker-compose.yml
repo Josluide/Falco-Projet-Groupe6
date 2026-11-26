@@ -1,0 +1,177 @@
+name: falco-lab
+
+x-hardened: &hardened
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  #   Détection runtime  
+  falco:
+    image: falcosecurity/falco:0.40.0
+    container_name: falco
+    restart: unless-stopped
+    privileged: true            # requis pour eBPF (seul service privilegie)
+    command:
+      - /usr/bin/falco
+      - -o
+      - engine.kind=modern_ebpf
+      - -o
+      - rule_matching=all
+      - -o
+      - json_output=true
+      - -o
+      - json_include_output_property=true
+      - -o
+      - http_output.enabled=true
+      - -o
+      - http_output.url=http://falcosidekick:2801/
+    volumes:
+      - /var/run/docker.sock:/host/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /etc:/host/etc:ro
+      - ./falco/rules.d:/etc/falco/rules.d:ro
+    networks: [monitoring]
+    depends_on: [falcosidekick]
+
+  falcosidekick:
+    <<: *hardened
+    image: falcosecurity/falcosidekick:2.30.0
+    container_name: falcosidekick
+    environment:
+      SMTP_HOSTPORT: mailpit:1025
+      SMTP_TLS: "false"
+      SMTP_FROM: falco@lab.local
+      SMTP_TO: soc@lab.local
+      SMTP_MINIMUMPRIORITY: warning
+      SMTP_OUTPUTFORMAT: html
+      DISCORD_WEBHOOKURL: ${DISCORD_WEBHOOK_URL:-}
+      DISCORD_MINIMUMPRIORITY: warning
+      WEBUI_URL: http://falcosidekick-ui:2802
+    networks: [monitoring]
+    depends_on: [mailpit, falcosidekick-ui]
+
+  falcosidekick-ui:
+    <<: *hardened
+    image: falcosecurity/falcosidekick-ui:2.2.0
+    container_name: falcosidekick-ui
+    environment:
+      FALCOSIDEKICK_UI_REDIS_URL: redis:6379
+      FALCOSIDEKICK_UI_USER: ${UI_USER:?définir UI_USER}:${UI_PASSWORD:?définir UI_PASSWORD}
+    ports:
+      - "127.0.0.1:2802:2802"
+    networks: [monitoring]
+    depends_on: [redis]
+
+  redis:
+    <<: *hardened
+    image: redis/redis-stack-server:7.2.0-v10
+    container_name: falco-redis
+    volumes:
+      - redis-data:/data
+    networks: [monitoring]
+
+  #   Notifications  
+  mailpit:
+    <<: *hardened
+    image: axllent/mailpit:v1.21
+    container_name: falco-mailpit
+    environment:
+      MP_UI_AUTH: ${MAILPIT_USER:?definir MAILPIT_USER}:${MAILPIT_PASSWORD:?definir MAILPIT_PASSWORD}
+      MP_MAX_MESSAGES: 500
+    ports:
+      - "127.0.0.1:8027:8025"
+    networks: [monitoring]
+
+  #   Métriques & alerting  
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v2.55.1
+    container_name: falco-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9091:9090"
+    networks: [monitoring]
+
+  alertmanager:
+    <<: *hardened
+    image: prom/alertmanager:v0.27.0
+    container_name: falco-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+    ports:
+      - "127.0.0.1:9094:9093"
+    networks: [monitoring]
+
+  cadvisor:
+    <<: *hardened
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: cadvisor
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks: [monitoring]
+
+  grafana:
+    <<: *hardened
+    image: grafana/grafana:11.3.0
+    container_name: falco-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?definir GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?definir GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    networks: [monitoring]
+    depends_on: [prometheus]
+
+  #   Cibles supervisées (zone "lab")  
+  web:
+    <<: *hardened
+    image: nginx:1.27-alpine
+    container_name: web
+    ports:
+      - "127.0.0.1:8081:80"
+    networks: [lab]
+
+  app:
+    <<: *hardened
+    image: python:3.12-alpine
+    container_name: app
+    command: ["python", "-m", "http.server", "5000"]
+    networks: [lab]
+
+  db:
+    <<: *hardened
+    image: postgres:16-alpine
+    container_name: db
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définir POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [lab]
+
+networks:
+  monitoring:
+  lab:
+
+volumes:
+  redis-data:
+  prometheus-data:
+  grafana-data:
+  db-data:

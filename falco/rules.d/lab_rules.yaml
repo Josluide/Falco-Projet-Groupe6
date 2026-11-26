@@ -1,0 +1,55 @@
+# Règles Falco personnalisées - Projet Falco (Groupe 6)
+# Chaque règle cible uniquement les conteneurs (container.id != host)
+
+- rule: Lab Shell Spawned In Container
+  desc: Un shell est lancé dans un conteneur applicatif (docker exec, reverse shell, post-exploitation)
+  condition: >
+    evt.type in (execve, execveat) and evt.dir = <
+    and container.id != host
+    and container.name in (web, app, db)
+    and proc.name in (sh, bash, ash, dash, zsh)
+  output: >
+    Shell lance dans un conteneur (user=%user.name uid=%user.uid container=%container.name
+    image=%container.image.repository shell=%proc.name parent=%proc.pname cmd=%proc.cmdline)
+  priority: WARNING
+  tags: [lab, container, shell, mitre_execution, T1059]
+
+- rule: Lab Sensitive File Read In Container
+  desc: Lecture d'un fichier sensible (mots de passe, sudoers, clés SSH privées) dans un conteneur
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_read = true
+    and container.id != host
+    and (fd.name startswith "/etc/shadow" or fd.name startswith "/etc/gshadow"
+         or fd.name startswith "/etc/sudoers"
+         or fd.name startswith "/root/.ssh/"
+         or fd.name endswith "id_rsa" or fd.name endswith "id_ed25519")
+  output: >
+    Lecture de fichier sensible (file=%fd.name user=%user.name uid=%user.uid
+    container=%container.name image=%container.image.repository process=%proc.name cmd=%proc.cmdline)
+  priority: CRITICAL
+  tags: [lab, container, filesystem, mitre_credential_access, T1003]
+
+- rule: Lab Write To System Binary Dir In Container
+  desc: Écriture dans /bin, /sbin, /usr/bin ou /usr/sbin (altération de binaires, persistance)
+  condition: >
+    evt.type in (open, openat, openat2) and evt.is_open_write = true
+    and container.id != host
+    and fd.directory in ("/bin", "/sbin", "/usr/bin", "/usr/sbin")
+  output: >
+    Écriture dans un répertoire de binaires système (file=%fd.name user=%user.name uid=%user.uid
+    container=%container.name image=%container.image.repository process=%proc.name cmd=%proc.cmdline)
+  priority: ERROR
+  tags: [lab, container, filesystem, mitre_persistence, T1543]
+
+- rule: Lab Execution From Tmp In Container
+  desc: Exécution d'un binaire depuis /tmp dans un conteneur (dropper, mineur, malware)
+  condition: >
+    evt.type in (execve, execveat) and evt.dir = <
+    and container.id != host
+    and (proc.exepath startswith "/tmp/" or proc.exe startswith "/tmp/"
+         or proc.cmdline startswith "/tmp/")
+  output: >
+    Execution depuis /tmp (exe=%proc.exepath user=%user.name uid=%user.uid
+    container=%container.name image=%container.image.repository parent=%proc.pname cmd=%proc.cmdline)
+  priority: WARNING
+  tags: [lab, container, process, mitre_execution, T1204]
